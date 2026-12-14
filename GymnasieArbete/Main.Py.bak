@@ -1,0 +1,656 @@
+
+import pygame
+import math
+import os
+
+pygame.init()
+
+# ==========================================
+# SCREEN
+# ==========================================
+
+screen = pygame.display.set_mode(
+    (0, 0), pygame.FULLSCREEN
+)
+
+WIDTH, HEIGHT = screen.get_size()
+pygame.display.set_caption("Pixel Adventure")
+
+clock = pygame.time.Clock()
+FPS = 60
+
+# ==========================================
+# WORLD SETTINGS
+# ==========================================
+
+GRID_WIDTH = 15
+GRID_HEIGHT = 10
+
+CELL_SIZE = min(
+    WIDTH // GRID_WIDTH,
+    HEIGHT // GRID_HEIGHT
+)
+
+GAME_WIDTH = GRID_WIDTH * CELL_SIZE
+GAME_HEIGHT = GRID_HEIGHT * CELL_SIZE
+
+OFFSET_X = (WIDTH - GAME_WIDTH) // 2
+OFFSET_Y = (HEIGHT - GAME_HEIGHT) // 2
+
+game_rect = pygame.Rect(
+    OFFSET_X, OFFSET_Y,
+    GAME_WIDTH, GAME_HEIGHT
+)
+
+# ==========================================
+# COLORS
+# ==========================================
+
+WHITE = (255, 255, 255)
+DARK_GREEN = (30, 65, 35)
+LIGHT_GREEN = (75, 155, 65)
+TREE_GREEN = (38, 115, 55)
+TREE_LIGHT = (70, 165, 75)
+BROWN = (110, 75, 45)
+
+# ==========================================
+# LOAD IMAGES
+# ==========================================
+
+def load_image(filename, size):
+    if not os.path.isfile(filename):
+        raise FileNotFoundError(
+            f"Bilden saknas: {filename}"
+        )
+
+    image = pygame.image.load(
+        filename
+    ).convert_alpha()
+
+    return pygame.transform.scale(
+        image, size
+    )
+
+
+grass_image = load_image(
+    "Pixelgräs med vita blommor.png",
+    (CELL_SIZE, CELL_SIZE)
+)
+
+player_image = load_image(
+    "mange.png",
+    (CELL_SIZE, CELL_SIZE)
+)
+
+player_left_image = pygame.transform.flip(
+    player_image, True, False
+)
+
+# ==========================================
+# GRASS VARIATIONS
+# ==========================================
+
+grass_variants = [
+    grass_image,
+    pygame.transform.rotate(grass_image, 90),
+    pygame.transform.rotate(grass_image, 180),
+    pygame.transform.rotate(grass_image, 270),
+    pygame.transform.flip(grass_image, True, False),
+    pygame.transform.flip(grass_image, False, True),
+]
+
+# ==========================================
+# DETERMINISTIC RANDOM
+# ==========================================
+
+# Samma koordinat ger alltid samma resultat.
+# Världen förändras inte när kameran flyttas.
+
+def world_random(x, y, seed=0):
+    n = (
+        x * 374761393 +
+        y * 668265263 +
+        seed * 1442695041
+    )
+
+    n = (n ^ (n >> 13)) * 1274126177
+    n = n ^ (n >> 16)
+
+    return (n & 0xFFFFFFFF) / 4294967295
+
+
+# ==========================================
+# OBJECT GENERATION
+# ==========================================
+
+def get_object(x, y):
+
+    # Fri startyta.
+    if abs(x) <= 3 and abs(y) <= 3:
+        return None
+
+    value = world_random(x, y, 10)
+
+    if value < 0.09:
+        return "tree"
+
+    if value < 0.135:
+        return "rock"
+
+    return None
+
+
+# ==========================================
+# TREE GRAPHICS
+# ==========================================
+
+def create_tree():
+
+    surface = pygame.Surface(
+        (CELL_SIZE * 2, CELL_SIZE * 2),
+        pygame.SRCALPHA
+    )
+
+    s = CELL_SIZE
+
+    # Trunk
+    pygame.draw.rect(
+        surface, BROWN,
+        (
+            int(s * 0.87),
+            int(s * 1.1),
+            int(s * 0.26),
+            int(s * 0.75)
+        )
+    )
+
+    # Dark canopy
+    pygame.draw.ellipse(
+        surface, DARK_GREEN,
+        (
+            int(s * 0.18),
+            int(s * 0.18),
+            int(s * 1.65),
+            int(s * 1.35)
+        )
+    )
+
+    # Main canopy
+    pygame.draw.ellipse(
+        surface, TREE_GREEN,
+        (
+            int(s * 0.25),
+            int(s * 0.12),
+            int(s * 1.45),
+            int(s * 1.15)
+        )
+    )
+
+    # Highlights
+    pygame.draw.ellipse(
+        surface, TREE_LIGHT,
+        (
+            int(s * 0.48),
+            int(s * 0.25),
+            int(s * 0.65),
+            int(s * 0.32)
+        )
+    )
+
+    return surface
+
+
+tree_image = create_tree()
+
+# ==========================================
+# ROCK GRAPHICS
+# ==========================================
+
+def create_rock():
+
+    surface = pygame.Surface(
+        (CELL_SIZE, CELL_SIZE),
+        pygame.SRCALPHA
+    )
+
+    s = CELL_SIZE
+
+    pygame.draw.polygon(
+        surface,
+        (65, 75, 72),
+        [
+            (int(s * .12), int(s * .78)),
+            (int(s * .25), int(s * .38)),
+            (int(s * .67), int(s * .28)),
+            (int(s * .89), int(s * .58)),
+            (int(s * .80), int(s * .84)),
+        ]
+    )
+
+    pygame.draw.polygon(
+        surface,
+        (135, 145, 140),
+        [
+            (int(s * .25), int(s * .38)),
+            (int(s * .67), int(s * .28)),
+            (int(s * .72), int(s * .53)),
+            (int(s * .42), int(s * .60)),
+        ]
+    )
+
+    return surface
+
+
+rock_image = create_rock()
+
+# ==========================================
+# PLAYER
+# ==========================================
+
+player_x = 0.0
+player_y = 0.0
+
+PLAYER_SPEED = 4.0
+RUN_MULTIPLIER = 1.7
+
+facing = "right"
+walking = False
+walk_timer = 0.0
+
+# ==========================================
+# CAMERA
+# ==========================================
+
+camera_x = player_x + 0.5 - GRID_WIDTH / 2
+camera_y = player_y + 0.5 - GRID_HEIGHT / 2
+
+CAMERA_SPEED = 9.0
+
+# ==========================================
+# COLLISION
+# ==========================================
+
+def player_hitbox(x, y):
+
+    # Kollisionsytan ligger vid fötterna.
+    return pygame.Rect(
+        round((x + 0.28) * 1000),
+        round((y + 0.67) * 1000),
+        440,
+        280
+    )
+
+
+def can_move_to(x, y):
+
+    hitbox = player_hitbox(x, y)
+
+    tile_x = math.floor(x)
+    tile_y = math.floor(y)
+
+    for yy in range(tile_y - 1, tile_y + 3):
+        for xx in range(tile_x - 1, tile_x + 3):
+
+            obj = get_object(xx, yy)
+
+            if obj is None:
+                continue
+
+            # Träd och stenar har lite olika
+            # kollisionsytor.
+            if obj == "tree":
+                obstacle = pygame.Rect(
+                    round((xx + 0.25) * 1000),
+                    round((yy + 0.45) * 1000),
+                    500, 500
+                )
+            else:
+                obstacle = pygame.Rect(
+                    round((xx + 0.12) * 1000),
+                    round((yy + 0.35) * 1000),
+                    760, 550
+                )
+
+            if hitbox.colliderect(obstacle):
+                return False
+
+    return True
+
+
+# ==========================================
+# USER INTERFACE
+# ==========================================
+
+font = pygame.font.Font(None, 30)
+small_font = pygame.font.Font(None, 24)
+
+show_grid = False
+
+# ==========================================
+# GAME LOOP
+# ==========================================
+
+running = True
+
+while running:
+
+    dt = min(clock.tick(FPS) / 1000, 0.05)
+
+    # --------------------------------------
+    # EVENTS
+    # --------------------------------------
+
+    for event in pygame.event.get():
+
+        if event.type == pygame.QUIT:
+            running = False
+
+        if event.type == pygame.KEYDOWN:
+
+            if event.key == pygame.K_ESCAPE:
+                running = False
+
+            if event.key == pygame.K_g:
+                show_grid = not show_grid
+
+            if event.key == pygame.K_r:
+                player_x = 0.0
+                player_y = 0.0
+                camera_x = (
+                    player_x + 0.5 - GRID_WIDTH / 2
+                )
+                camera_y = (
+                    player_y + 0.5 - GRID_HEIGHT / 2
+                )
+
+    # --------------------------------------
+    # PLAYER MOVEMENT
+    # --------------------------------------
+
+    keys = pygame.key.get_pressed()
+
+    move_x = 0
+    move_y = 0
+
+    if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
+        move_x += 1
+
+    if keys[pygame.K_a] or keys[pygame.K_LEFT]:
+        move_x -= 1
+
+    if keys[pygame.K_s] or keys[pygame.K_DOWN]:
+        move_y += 1
+
+    if keys[pygame.K_w] or keys[pygame.K_UP]:
+        move_y -= 1
+
+    direction = pygame.Vector2(move_x, move_y)
+
+    walking = direction.length_squared() > 0
+
+    if walking:
+
+        direction = direction.normalize()
+
+        speed = PLAYER_SPEED
+
+        if keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]:
+            speed *= RUN_MULTIPLIER
+
+        dx = direction.x * speed * dt
+        dy = direction.y * speed * dt
+
+        # Dela upp rörelsen i små steg.
+        # Det förhindrar att man passerar
+        # genom objekt vid hög hastighet.
+        steps = max(
+            1,
+            math.ceil(max(abs(dx), abs(dy)) / 0.15)
+        )
+
+        for _ in range(steps):
+
+            step_x = dx / steps
+            step_y = dy / steps
+
+            if can_move_to(player_x + step_x, player_y):
+                player_x += step_x
+
+            if can_move_to(player_x, player_y + step_y):
+                player_y += step_y
+
+        if direction.x > 0:
+            facing = "right"
+        elif direction.x < 0:
+            facing = "left"
+
+        walk_timer += dt * speed * 8
+
+    else:
+        walk_timer = 0
+
+    # --------------------------------------
+    # CAMERA
+    # --------------------------------------
+
+    target_x = player_x + 0.5 - GRID_WIDTH / 2
+    target_y = player_y + 0.5 - GRID_HEIGHT / 2
+
+    factor = 1 - math.exp(-CAMERA_SPEED * dt)
+
+    camera_x += (target_x - camera_x) * factor
+    camera_y += (target_y - camera_y) * factor
+
+    # --------------------------------------
+    # DRAW BACKGROUND
+    # --------------------------------------
+
+    screen.fill((22, 35, 25))
+    screen.set_clip(game_rect)
+
+    start_x = math.floor(camera_x)
+    start_y = math.floor(camera_y)
+
+    end_x = start_x + GRID_WIDTH + 2
+    end_y = start_y + GRID_HEIGHT + 2
+
+    # --------------------------------------
+    # DRAW GRASS
+    # --------------------------------------
+
+    for y in range(start_y, end_y):
+        for x in range(start_x, end_x):
+
+            px = round(
+                OFFSET_X + (x - camera_x) * CELL_SIZE
+            )
+
+            py = round(
+                OFFSET_Y + (y - camera_y) * CELL_SIZE
+            )
+
+            variant = int(
+                world_random(x, y, 2) *
+                len(grass_variants)
+            )
+
+            variant = min(
+                variant, len(grass_variants) - 1
+            )
+
+            screen.blit(
+                grass_variants[variant],
+                (px, py)
+            )
+
+            # Extra decorative vegetation
+            decoration = world_random(x, y, 25)
+
+            if decoration < 0.045:
+
+                flower_x = px + int(CELL_SIZE * .5)
+                flower_y = py + int(CELL_SIZE * .5)
+
+                pygame.draw.circle(
+                    screen,
+                    (245, 225, 110),
+                    (flower_x, flower_y),
+                    max(2, CELL_SIZE // 25)
+                )
+
+            # Optional grid
+            if show_grid:
+                pygame.draw.rect(
+                    screen,
+                    (40, 85, 40),
+                    (px, py, CELL_SIZE, CELL_SIZE),
+                    1
+                )
+
+    # --------------------------------------
+    # DRAW OBJECTS WITH DEPTH SORTING
+    # --------------------------------------
+
+    draw_items = []
+
+    for y in range(start_y - 2, end_y + 1):
+        for x in range(start_x - 2, end_x + 1):
+
+            obj = get_object(x, y)
+
+            if obj is not None:
+                draw_items.append(
+                    (y + 1.0, "object", x, y, obj)
+                )
+
+    # Player depth is based on feet position.
+    draw_items.append(
+        (player_y + 0.95, "player",
+         player_x, player_y, None)
+    )
+
+    draw_items.sort(key=lambda item: item[0])
+
+    for depth, kind, x, y, obj in draw_items:
+
+        px = round(
+            OFFSET_X + (x - camera_x) * CELL_SIZE
+        )
+
+        py = round(
+            OFFSET_Y + (y - camera_y) * CELL_SIZE
+        )
+
+        if kind == "object":
+
+            if obj == "tree":
+
+                # Tree is taller than its tile.
+                tree_x = px - CELL_SIZE // 2
+                tree_y = py - CELL_SIZE
+
+                screen.blit(
+                    tree_image,
+                    (tree_x, tree_y)
+                )
+
+            elif obj == "rock":
+
+                screen.blit(
+                    rock_image,
+                    (px, py)
+                )
+
+        elif kind == "player":
+
+            # Shadow
+            shadow_rect = pygame.Rect(
+                px + int(CELL_SIZE * .25),
+                py + int(CELL_SIZE * .78),
+                int(CELL_SIZE * .5),
+                int(CELL_SIZE * .14)
+            )
+
+            pygame.draw.ellipse(
+                screen,
+                (45, 75, 40),
+                shadow_rect
+            )
+
+            # Simple walking animation
+            bob = 0
+
+            if walking:
+                bob = abs(math.sin(walk_timer)) * (
+                    CELL_SIZE * 0.065
+                )
+
+            if facing == "left":
+                current_image = player_left_image
+            else:
+                current_image = player_image
+
+            screen.blit(
+                current_image,
+                (px, round(py - bob))
+            )
+
+    # --------------------------------------
+    # RESTORE DRAW AREA
+    # --------------------------------------
+
+    screen.set_clip(None)
+
+    # Border around game world
+    pygame.draw.rect(
+        screen,
+        (18, 45, 25),
+        game_rect,
+        3
+    )
+
+    # --------------------------------------
+    # UI
+    # --------------------------------------
+
+    ui = pygame.Surface(
+        (365, 120),
+        pygame.SRCALPHA
+    )
+
+    ui.fill((10, 25, 15, 205))
+
+    screen.blit(ui, (15, 15))
+
+    title = font.render(
+        "PIXEL ADVENTURE",
+        True,
+        (190, 255, 180)
+    )
+
+    position = small_font.render(
+        f"X: {player_x:.1f}   Y: {player_y:.1f}",
+        True,
+        WHITE
+    )
+
+    fps_text = small_font.render(
+        f"FPS: {clock.get_fps():.0f}",
+        True,
+        WHITE
+    )
+
+    controls = small_font.render(
+        "WASD: Move  SHIFT: Run  G: Grid",
+        True,
+        (195, 220, 195)
+    )
+
+    screen.blit(title, (30, 25))
+    screen.blit(position, (30, 57))
+    screen.blit(fps_text, (30, 82))
+    screen.blit(controls, (30, 107))
+
+    pygame.display.flip()
+
+pygame.quit()
